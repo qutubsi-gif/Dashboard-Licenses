@@ -1066,7 +1066,7 @@ window.addEventListener('unhandledrejection', function(e){
     <button class="navbtn" onclick="showPage('alerts-lic',this)">🚨 تنبيهات الرخص</button>
     <button class="navbtn" onclick="showPage('alerts-ajer',this)">👷 تنبيهات الإقامات وأجير</button>
     <button class="navbtn" id="nav-settings" onclick="goSettings(this)" style="display:none">⚙️ الإعدادات</button>
-    <button class="navbtn" id="nav-users" onclick="go('users')" style="display:none">👥 المستخدمون</button>
+    <button class="navbtn" id="nav-users" onclick="go('users')" style="display:none">الحسابات والصلاحيات</button>
   </div>
 </div>
 
@@ -3446,26 +3446,13 @@ const APP_VERSION = '1.1.0-test';
 <!-- ══════════════════ USERS PAGE ══════════════════ -->
 <div class="container page" id="page-users" style="display:none">
   <div class="sec-hd">
-    <div class="sec-title"><span class="dot"></span> إدارة المستخدمين والأدوار</div>
-    <div class="action-strip" style="margin:0">
-      <button class="tabbtn active" id="utab-users" onclick="switchUsersTab('users',this)">👥 المستخدمون</button>
-      <button class="tabbtn" id="utab-roles" onclick="switchUsersTab('roles',this)">🎭 الأدوار</button>
-    </div>
+    <div class="sec-title"><span class="dot"></span> الحسابات والصلاحيات</div>
+    <button class="btn sm ghost" type="button" onclick="renderUsersList()">تحديث القائمة</button>
   </div>
-
-  <!-- تبويب المستخدمين -->
-  <div id="upanel-users" style="margin-top:16px">
-    <div style="margin-bottom:12px"><button class="btn sm" onclick="openAddUser()">+ مستخدم جديد</button></div>
-    <div id="users-list"></div>
-  </div>
-
-  <!-- تبويب الأدوار -->
-  <div id="upanel-roles" style="margin-top:16px;display:none">
-    <div style="margin-bottom:12px"><button class="btn sm" onclick="openAddRole()">+ دور جديد</button></div>
-    <div id="roles-list"></div>
-  </div>
+  <p style="margin:12px 0;color:#475569">عرض الصلاحيات المطبقة حاليًا. الصفحة للعرض فقط.</p>
+  <div id="users-status" role="status"></div>
+  <div id="users-list" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;margin-top:12px"></div>
 </div>
-
 <!-- ══ USER MODAL ══ -->
 <div class="overlay" id="mo-user">
   <div class="modal" style="max-width:520px">
@@ -3549,7 +3536,10 @@ function filterByPermission(records){
 let authEpoch=0;
 function clearSessionView(){
   activeListeners.splice(0).forEach(([ref,callback])=>ref.off('value',callback));
-  snapshots.clear();settingsSnapshots.clear();centerDraft=null;cloudListenersStarted=false;cloudInitialLoadDone=false;
+  snapshots.clear();settingsSnapshots.clear();centerDraft=null;
+  usersViewRequest++;
+  document.getElementById('users-list')?.replaceChildren();
+  if(document.getElementById('users-status'))document.getElementById('users-status').textContent='';cloudListenersStarted=false;cloudInitialLoadDone=false;
   currentUser=null;currentProfile=null;licEdit=null;workerEdit=null;
   _dashboardLoaded=false;
   ROLES=Object.assign(Object.create(null),{admin:{label:'أدمن',canEdit:true,scopeType:'all'}});
@@ -3621,7 +3611,7 @@ function onUserReady(){
   const isAdmin = currentProfile?.role === 'admin';
   // زر المستخدمين — أدمن فقط
   const nb = document.getElementById('nav-users');
-  if(nb) nb.style.display = 'none'; // account administration is not part of this isolated candidate
+  if(nb) nb.style.display = settingsAdmin() ? '' : 'none';
   // زر الإعدادات — أدمن فقط
   const ns = document.getElementById('nav-settings');
   if(ns) ns.style.display = isAdmin ? '' : 'none';
@@ -3758,7 +3748,7 @@ function lockRegionFilter(region){
 // ════════════════════════════════════════════════════
 //  USERS MANAGEMENT (Admin only)
 // ════════════════════════════════════════════════════
-let usersCache = {};
+let usersCache = {}, usersViewRequest=0;
 
 function goSettings(btn){
   if(currentProfile?.role !== 'admin'){
@@ -3770,7 +3760,7 @@ function goSettings(btn){
 
 function go(page){
   if(page==='users'){
-    if(currentProfile?.role !== 'admin') return; // أدمن فقط
+    if(!settingsAdmin()) return; // أدمن فقط
     document.querySelectorAll('.page').forEach(p=>p.classList.remove('active'));
     document.querySelectorAll('.navbtn').forEach(b=>b.classList.remove('active'));
     document.getElementById('page-users').style.display='block';
@@ -3785,65 +3775,38 @@ function go(page){
 }
 
 async function renderUsersList(){
-  if(currentProfile?.role !== 'admin') return;
-  const snap = await db.ref('users').once('value');
-  usersCache = snap.val() || {};
-  const el = document.getElementById('users-list');
-  const users = Object.entries(usersCache);
-  if(!users.length){ el.innerHTML='<div class="empty">لا يوجد مستخدمون</div>'; return; }
-  const isMobile = window.innerWidth <= 768;
-  if(isMobile){
-    el.innerHTML = users.map(([uid,u])=>{
-      const roleLabel = ROLES[u.role]?.label||u.role||'—';
-      const regions = u.regions?.length ? u.regions.join('، ') : u.region||'—';
-      const centers = (u.centers||[u.center]).filter(Boolean).join('، ')||'—';
-      const safeN = (u.name||'').replace(/'/g,"\'");
-      return `<div class="mob-card">
-        <div class="mob-card-name">${u.name||'—'}</div>
-        <div class="mob-row"><span class="mob-lbl">الرقم الوظيفي</span><span class="mob-val">${u.empId||'—'}</span></div>
-        <div class="mob-row"><span class="mob-lbl">الإيميل</span><span class="mob-val" style="direction:ltr;font-size:11px;word-break:break-all">${u.email||'—'}</span></div>
-        <div class="mob-row"><span class="mob-lbl">الدور</span><span class="mob-val"><span style="background:#dbeafe;color:#1d4ed8;padding:2px 8px;border-radius:20px;font-size:11px">${roleLabel}</span></span></div>
-        <div class="mob-row"><span class="mob-lbl">المنطقة</span><span class="mob-val">${regions}</span></div>
-        <div class="mob-row"><span class="mob-lbl">المراكز</span><span class="mob-val">${centers}</span></div>
-        <div class="mob-acts">
-          <button class="btn sm ghost" onclick="openEditUser('${uid}')">✏️ تعديل</button>
-          ${uid!==currentUser.uid?`<button class="btn sm danger" onclick="deleteUser('${uid}','${safeN}')">🗑️</button>`:''}
-        </div>
-      </div>`;
-    }).join('') || '<div class="empty">لا يوجد مستخدمون</div>';
-  } else {
-    // جدول على الكمبيوتر
-    el.innerHTML = `
-    <table style="width:100%;border-collapse:collapse">
-      <thead><tr style="background:#e8eef5;font-size:13px">
-        <th style="padding:10px;text-align:right">الاسم</th>
-        <th style="padding:10px;text-align:right">الرقم الوظيفي</th>
-        <th style="padding:10px;text-align:right">الإيميل</th>
-        <th style="padding:10px;text-align:right">الدور</th>
-        <th style="padding:10px;text-align:right">المنطقة / المركز</th>
-        <th style="padding:10px;text-align:right">إجراءات</th>
-      </tr></thead>
-      <tbody>
-        ${users.map(([uid,u])=>`
-          <tr style="border-bottom:1px solid #e2e8f0;font-size:13px">
-            <td style="padding:10px;font-weight:700">${u.name||'—'}</td>
-            <td style="padding:10px">${u.empId||'—'}</td>
-            <td style="padding:10px;direction:ltr;text-align:right">${u.email||'—'}</td>
-            <td style="padding:10px"><span style="background:#dbeafe;color:#1d4ed8;padding:2px 8px;border-radius:20px;font-size:11px">${ROLES[u.role]?.label||u.role}</span></td>
-            <td style="padding:10px">
-              ${u.regions?.length ? u.regions.join(' | ') : u.region||'—'}
-              <br><span style='font-size:11px;opacity:.7'>${(u.centers||[u.center]).filter(Boolean).join(' | ')||''}</span>
-            </td>
-            <td style="padding:10px;display:flex;gap:6px">
-              <button class="btn sm ghost" onclick="openEditUser('${uid}')">✏️ تعديل</button>
-              ${uid!==currentUser.uid?`<button class="btn sm ghost" style="color:#dc2626" onclick="deleteUser('${uid}','${(u.name||'').replace(/'/g,"\'")}')">🗑️</button>`:''}
-            </td>
-          </tr>`).join('')}
-      </tbody>
-    </table>`;
-  }
+  if(!settingsAdmin())return;
+  const uid=auth.currentUser.uid, epoch=authEpoch, request=++usersViewRequest;
+  const valid=()=>epoch===authEpoch&&settingsAdmin()&&auth.currentUser.uid===uid&&request===usersViewRequest;
+  const list=document.getElementById('users-list'),status=document.getElementById('users-status');
+  list.replaceChildren();status.textContent='جاري تحميل الحسابات…';
+  try{
+    const snap=await db.ref('verifiedAccess').once('value');
+    if(!valid())return;
+    const rows=Object.entries(snap.val()||{}).filter(([,p])=>p&&typeof p==='object');
+    const isAdmin=p=>p.active===true&&p.global===true&&p.admin===true&&p.canEdit===true;
+    const name=p=>typeof p.name==='string'&&p.name.trim()?p.name.trim():'حساب بدون اسم';
+    rows.sort(([,a],[,b])=>Number(isAdmin(b))-Number(isAdmin(a))||name(a).localeCompare(name(b),'ar'));
+    status.textContent=rows.length?rows.length+' حساب في سجل الصلاحيات':'لا توجد حسابات في سجل الصلاحيات';
+    for(const [id,p] of rows){
+      const card=document.createElement('article');
+      card.style.cssText='border:1px solid #dce3eb;border-radius:10px;padding:14px;overflow-wrap:anywhere;background:#fff';
+      const title=document.createElement('h3');title.textContent=name(p)+(id===uid?' (حسابك)':'');
+      title.style.margin='0 0 10px';card.append(title);
+      const fields=document.createElement('dl');fields.style.margin='0';
+      const field=(label,value)=>{const k=document.createElement('dt'),v=document.createElement('dd');k.textContent=label;v.textContent=value;k.style.cssText='font-weight:700;margin-top:7px';v.style.margin='0';fields.append(k,v);};
+      const names=Object.keys(p.centers||{}).filter(n=>p.centers[n]===true).sort((a,b)=>a.localeCompare(b,'ar'));
+      const centers=Array.isArray(p.catalog?.centers)?p.catalog.centers:Object.values(p.catalog?.centers||{});
+      const regions=[...new Set(centers.filter(c=>c&&names.includes(c.name)&&typeof c.region==='string'&&c.region).map(c=>c.region))].sort((a,b)=>a.localeCompare(b,'ar'));
+      const active=p.active===true&&(p.global===true||names.length>0);
+      field('الحالة',active?'نشط':'لا يملك وصولًا نشطًا');
+      field('الصلاحية',!active?'لا وصول':isAdmin(p)?'أدمن':p.canEdit===true?'قراءة وتعديل':'قراءة فقط');
+      field('المناطق',!active?'—':p.global===true?'جميع المناطق':regions.join('، ')||'—');
+      field('المراكز المسموح بها',!active?'—':p.global===true?'جميع المراكز':names.join('، ')||'—');
+      card.append(fields);list.append(card);
+    }
+  }catch(_){if(valid())status.textContent='تعذر تحميل الحسابات. اضغط تحديث القائمة للمحاولة مرة أخرى.';}
 }
-
 function openAddUser(){
   document.getElementById('um-title').textContent = 'إضافة مستخدم';
   document.getElementById('um-uid').value = '';
