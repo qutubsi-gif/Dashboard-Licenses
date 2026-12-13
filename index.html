@@ -52,6 +52,7 @@ body{font-family:'Tajawal',sans-serif;background:var(--bg);color:var(--text);min
 .kpi-card.warning .kpi-value{color:var(--orange);}.kpi-card.expired .kpi-value{color:var(--red);}
 .kpi-card.workers .kpi-value{color:var(--accent);}
 .kpi-label{font-size:12px;color:var(--muted);font-weight:500;}
+.kpi-expired-names{list-style:none;padding:0;margin:5px 0 0;font-size:11px;line-height:1.5;overflow-wrap:anywhere}.kpi-expired-names li+li{margin-top:2px}.kpi-expired-more{margin-top:4px;font-size:11px}.kpi-expired-more summary{cursor:pointer;color:var(--text)}
 
 /* TABS */
 .tabs{display:flex;gap:5px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:5px;margin-bottom:18px;overflow-x:auto;}
@@ -1941,7 +1942,11 @@ function buildKPI(){
 
   const lv=lics.filter(l=>st(l.expiry).includes('ساري')).length;
   const lw=lics.filter(l=>st(l.expiry).includes('وشك')).length;
-  const le=lics.filter(l=>st(l.expiry).includes('منتهي')).length;
+  const expiredLics=lics.filter(l=>st(l.expiry).includes('منتهي'));
+  const le=expiredLics.length;
+  const names=rows=>'<ul class="kpi-expired-names">'+rows.map(row=>'<li>'+htmlText(String(row.name??'').trim()||'رخصة بدون اسم')+'</li>').join('')+'</ul>';
+  const moreOpen=document.querySelector('.kpi-expired-more[open]')?' open':'';
+  const expiredNames=le ? names(expiredLics.slice(0,3))+(le>3?'<details class="kpi-expired-more"'+moreOpen+'><summary>عرض باقي الرخص ('+(le-3)+')</summary>'+names(expiredLics.slice(3))+'</details>':'') : '';
   const tw=[...clean,...serv].length;
   const workers=[...clean,...serv];
   // إقامات
@@ -1955,7 +1960,7 @@ function buildKPI(){
     {c:'total',   i:'📋', v:lics.length, l:`إجمالي الرخص<br><span style="font-size:11px;opacity:.8">${le} رخص منتهية - ${lw} على وشك</span>`},
     {c:'valid',   i:'✅', v:lv,          l:'ساري الصلاحية'},
     {c:'warning', i:'⚠️', v:lw,          l:'على وشك'},
-    {c:'expired', i:'🚫', v:le,          l:'منتهي الصلاحية'},
+    {c:'expired', i:'🚫', v:le,          l:'منتهي الصلاحية'+expiredNames},
     {c:'workers', i:'👷', v:tw,          l:`إجمالي العمال<br><span style="font-size:11px;opacity:.8">إقامة: ${iqExp} منتهية - ${iqWarn} على وشك</span>`},
     {c:'workers', i:'🏢', v:'',          l:`شهادات أجير<br><span style="font-size:11px;opacity:.8">منتهية: ${ajExp} - على وشك: ${ajWarn}</span>`},
   ].map((k,i)=>`<div class="kpi-card ${k.c}" style="animation-delay:${i*.07}s"><div class="kpi-icon">${k.i}</div><div class="kpi-value">${k.v}</div><div class="kpi-label">${k.l}</div></div>`).join('');
