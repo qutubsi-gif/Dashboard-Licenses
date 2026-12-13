@@ -1302,7 +1302,7 @@ window.addEventListener('unhandledrejection', function(e){
 <!-- ══ SETTINGS ══ -->
 
 <div class="container page" id="page-settings">
-  <div class="sec-hd" style="margin-bottom:18px"><div class="sec-title"><span class="dot"></span> الإعدادات العامة</div></div>
+  <div class="sec-hd" style="margin-bottom:18px"><div class="sec-title"><span class="dot"></span> الإعدادات العامة</div></div><p class="settings-note" role="note">يمكن إضافة الخيارات وتعديل الموقع وحدود التحذير. إعادة تسمية المراكز والشركات والمهن المرتبطة بسجلات والحذف غير متاحة حفاظًا على البيانات.</p>
   <div class="sgrid">
 
     <!-- Centers -->
@@ -1336,15 +1336,15 @@ window.addEventListener('unhandledrejection', function(e){
         <div style="background:var(--surface2);border-radius:8px;padding:12px">
           <div style="font-size:11px;color:var(--muted);margin-bottom:6px;font-weight:700">حد التحذير للرخص قبل انتهاء الصلاحية</div>
           <div style="display:flex;align-items:center;gap:8px">
-            <input class="finp" type="number" id="warn-inp" value="60" min="1" max="365" style="width:75px;padding:6px 9px" onchange="saveWarnDays()">
-            <span style="font-size:12px;color:var(--muted)">يوم</span>
+            <input class="finp" type="number" id="warn-inp" value="60" min="1" max="365" style="width:75px;padding:6px 9px" aria-label="حد تحذير الرخص">
+            <span style="font-size:12px;color:var(--muted)">يوم</span><button type="button" class="btn sm" onclick="saveWarnDays()">حفظ</button>
           </div>
         </div>
         <div style="background:var(--surface2);border-radius:8px;padding:12px">
           <div style="font-size:11px;color:var(--muted);margin-bottom:6px;font-weight:700">حد التحذير للإقامات وشهادات أجير</div>
           <div style="display:flex;align-items:center;gap:8px">
-            <input class="finp" type="number" id="ajer-warn-inp" value="60" min="1" max="365" style="width:75px;padding:6px 9px" onchange="saveAjerWarnDays()">
-            <span style="font-size:12px;color:var(--muted)">يوم</span>
+            <input class="finp" type="number" id="ajer-warn-inp" value="60" min="1" max="365" style="width:75px;padding:6px 9px" aria-label="حد تحذير الإقامات وأجير">
+            <span style="font-size:12px;color:var(--muted)">يوم</span><button type="button" class="btn sm" onclick="saveAjerWarnDays()">حفظ</button>
           </div>
         </div>
         <div style="background:var(--surface2);border-radius:8px;padding:12px">
@@ -1643,10 +1643,10 @@ function applyCloudValue(localKey,value){
       }
       if(localKey==="alj_cleaning") CLEANING=arr;
       if(localKey==="alj_services") SERVICES=arr;
-      if(localKey==="alj_centers"){CENTERS=arr;normalizeCentersRegion();}
-      if(localKey==="alj_companies") COMPANIES=arr;
-      if(localKey==="alj_lictypes") LICTYPES=arr;
-      if(localKey==="alj_professions") PROFESSIONS=arr;
+      if(localKey==="alj_centers"){CENTERS=arr.filter(c=>typeof c==='string'||(c&&typeof c.name==='string'));normalizeCentersRegion();}
+      if(localKey==="alj_companies") COMPANIES=arr.map(c=>typeof c==='string'?{name:c}:c).filter(c=>c && typeof c.name==='string');
+      if(localKey==="alj_lictypes") LICTYPES=arr.filter(v=>typeof v==='string');
+      if(localKey==="alj_professions") PROFESSIONS=arr.filter(v=>typeof v==='string');
     }
   }finally{ isApplyingCloud=false; }
 }
@@ -1669,6 +1669,7 @@ function startCloudListeners(){
   if(!cloudReady || !db || cloudListenersStarted || !currentProfile) return;
   const session=currentProfile, epoch=authEpoch;
   cloudListenersStarted=true;
+  watchGeneralSettings(session,epoch);
   const loaded=new Set();
   const sessionOK=()=>epoch===authEpoch && currentProfile===session && auth?.currentUser?.uid===session.uid;
   for(const localKey of recordKeys){
@@ -2582,81 +2583,104 @@ function renderAjerAlerts(){
 
 
 
-function openAddCenter(){document.getElementById('mo-center-title').textContent='إضافة مركز';document.getElementById('ce-idx').value='';document.getElementById('cf-name').value='';document.getElementById('cf-region').value='';document.getElementById('cf-loc').value='';om('mo-center');}
-function openEditCenter(idx){const r=CENTERS[idx];document.getElementById('mo-center-title').textContent='تعديل المركز';document.getElementById('ce-idx').value=idx;document.getElementById('cf-name').value=r.name;document.getElementById('cf-region').value=r.region||'';document.getElementById('cf-loc').value=r.loc||'';om('mo-center');}
-function catalogChangesPaused(){toast('تعديل الإعدادات العامة موقوف في نسخة المراجعة','info');}
-function saveCenter(){catalogChangesPaused();}
-function delCenter(){catalogChangesPaused();}
-function renderCentersList(){
-  document.getElementById('centers-list').innerHTML=CENTERS.length?CENTERS.map((c,i)=>`
-    <div class="sitem"><div><div class="sname">${htmlText(c.name)}</div><div class="ssub">${c.region ? "📍 "+c.region : ""} ${c.loc ? "| "+c.loc : ""}</div></div>
-    <div class="sacts"><button class="btn sm ghost" onclick="openEditCenter(${i})">✏️</button><button class="btn sm danger" onclick="delCenter(${i})">🗑️</button></div></div>`).join('')
-  :'<div class="empty">لا توجد مراكز</div>';
+const settingsSnapshots=new Map();
+let settingsWriteEpoch=null,centerDraft=null;
+const settingsAdmin=()=>currentProfile?.role==='admin' && currentProfile.global===true && auth?.currentUser?.uid===currentProfile.uid;
+function watchGeneralSettings(profile,epoch){
+  const paths=['alj_companies','alj_lictypes','alj_professions','alj_warn','alj_ajer_warn'];
+  if(settingsAdmin())paths.push('alj_centers');
+  for(const key of paths){
+    const ref=db.ref(CLOUD_PATHS[key]);
+    const valid=()=>epoch===authEpoch && currentProfile===profile && auth?.currentUser?.uid===profile.uid;
+    const receive=snap=>{if(!valid())return;settingsSnapshots.set(key,cloneJSON(snap.val()));applyCloudValue(key,snap.val());refreshAfterCloud();};
+    activeListeners.push([ref,receive]);
+    ref.on('value',receive,()=>{if(valid())settingsSnapshots.delete(key);});
+  }
 }
-
-// ════════ SETTINGS: COMPANIES ════════
-function openAddCompany(){document.getElementById('mo-company-title').textContent='إضافة شركة';document.getElementById('cpe-idx').value='';document.getElementById('cpf-name').value='';om('mo-company');}
-function openEditCompany(idx){document.getElementById('mo-company-title').textContent='تعديل الشركة';document.getElementById('cpe-idx').value=idx;document.getElementById('cpf-name').value=COMPANIES[idx].name;om('mo-company');}
-
-function saveCompany(){catalogChangesPaused();}
-function delCompany(){catalogChangesPaused();}
-function renderCompaniesList(){
-  document.getElementById('companies-list').innerHTML=COMPANIES.length?COMPANIES.map((c,i)=>`
-    <div class="sitem"><div class="sname">${htmlText(c.name)}</div>
-    <div class="sacts"><button class="btn sm ghost" onclick="openEditCompany(${i})">✏️</button><button class="btn sm danger" onclick="delCompany(${i})">🗑️</button></div></div>`).join('')
-  :'<div class="empty">لا توجد شركات</div>';
+const settingsText=(id,max=120)=>{const v=document.getElementById(id).value.trim();return v.length<=max&&!/[<>\u0000-\u001f\u007f]/.test(v)?v:null;};
+const settingsName=v=>String(typeof v==='string'?v:v?.name??'').trim();
+async function catalogKey(key,name){
+  const bytes=new TextEncoder().encode(key+'\0'+name.normalize('NFKC').toLowerCase());
+  const digest=await crypto.subtle.digest('SHA-256',bytes);
+  return 'entry_'+Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
 }
-
-
-// ════════ SETTINGS: PROFESSIONS ════════
-function openAddProfession(){
-  document.getElementById('mo-profession-title').textContent='إضافة مهنة';
-  document.getElementById('pe-idx').value='';
-  document.getElementById('pf-name').value='';
-  om('mo-profession');
+async function writeSetting(key,value,opts={}){
+  const epoch=authEpoch,uid=auth?.currentUser?.uid;
+  if(!settingsAdmin() || !settingsSnapshots.has(key)){toast('انتظر تحميل الإعداد قبل الحفظ','error');return false;}
+  if(settingsWriteEpoch===epoch){toast('انتظر حتى يكتمل الحفظ الجاري','info');return false;}
+  settingsWriteEpoch=epoch;
+  const valid=()=>epoch===authEpoch&&auth?.currentUser?.uid===uid&&settingsAdmin();
+  let target=null;
+  const keep=()=>{};
+  try{
+    const base=db.ref(CLOUD_PATHS[key]);
+    let expect=opts.previous?.record ?? settingsSnapshots.get(key);
+    if(opts.add){
+      const latest=(await base.once('value')).val();
+      if(entriesForRecords(latest).some(([,row])=>settingsName(row).normalize('NFKC').toLowerCase()===settingsName(value).normalize('NFKC').toLowerCase())){
+        toast('هذا الخيار موجود مسبقًا','error');return false;
+      }
+      target=base.child(await catalogKey(key,settingsName(value))); expect=null;
+    }else target=opts.previous?base.child(opts.previous.key):base;
+    if(!valid())return false;
+    target.on('value',keep,keep); await target.once('value');
+    if(!valid())return false;
+    const result=await target.transaction(raw=>{
+      if(!valid()||canonical(raw)!==canonical(expect))return;
+      if(opts.previous){if(!raw||typeof raw!=='object')return;return {...raw,...value};}
+      return value;
+    },undefined,false);
+    if(!valid())return false;
+    if(!result.committed){toast('لم يُحفظ التعديل: تغيّرت القيمة. افتحها من جديد','error');return false;}
+    return true;
+  }catch(e){if(valid())toast('لم يؤكد الخادم الحفظ؛ راجع الاتصال والصلاحية','error');return false;}
+  finally{if(target)target.off('value',keep);if(settingsWriteEpoch===epoch)settingsWriteEpoch=null;}
 }
-function openEditProfession(idx){
-  document.getElementById('mo-profession-title').textContent='تعديل المهنة';
-  document.getElementById('pe-idx').value=idx;
-  document.getElementById('pf-name').value=PROFESSIONS[idx]||'';
-  om('mo-profession');
+async function addCatalog(key,input,modal,asObject=false){
+  const name=settingsText(input);if(!name){toast('أدخل اسمًا صحيحًا','error');return;}
+  if(await writeSetting(key,asObject?{name}:name,{add:true})){cm(modal);toast('تم حفظ الخيار','success');}
 }
-function saveProfession(){catalogChangesPaused();}
-function delProfession(){catalogChangesPaused();}
-function renderProfessionsList(){
-  const el=document.getElementById('professions-list');
-  if(!el)return;
-  el.innerHTML=PROFESSIONS.length?PROFESSIONS.map((p,i)=>`
-    <div class="sitem"><div class="sname">${htmlText(p)}</div>
-    <div class="sacts"><button class="btn sm ghost" onclick="openEditProfession(${i})">✏️</button><button class="btn sm danger" onclick="delProfession(${i})">🗑️</button></div></div>`).join('')
-  :'<div class="empty">لا توجد مهن</div>';
+function openAddCenter(){if(!settingsAdmin())return;centerDraft=null;document.getElementById('mo-center-title').textContent='إضافة مركز';
+  for(const id of ['cf-name','cf-region','cf-loc']){const el=document.getElementById(id);el.value='';el.readOnly=false;}om('mo-center');}
+function openEditCenter(index){
+  if(!settingsAdmin()||!settingsSnapshots.has('alj_centers'))return;
+  const row=entriesForRecords(settingsSnapshots.get('alj_centers')).filter(([,v])=>typeof v==='string'||(v&&typeof v.name==='string'))[index];
+  const view=CENTERS[index];
+  if(!row||!view||typeof row[1]!=='object'||row[1].name!==view.name)return;
+  centerDraft={key:row[0],record:cloneJSON(row[1])};
+  document.getElementById('mo-center-title').textContent='تعديل موقع المركز';
+  for(const [id,value] of [['cf-name',view.name],['cf-region',view.region],['cf-loc',view.loc||'']]){const el=document.getElementById(id);el.value=value;el.readOnly=id!=='cf-loc';}om('mo-center');
 }
-
-// ════════ SETTINGS: LIC TYPES ════════
-function openAddLicType(){document.getElementById('ltf-name').value='';om('mo-lictype');}
-function saveLicType(){catalogChangesPaused();}
-function delLicType(){catalogChangesPaused();}
-function renderLicTypesList(){
-  document.getElementById('lictypes-list').innerHTML=LICTYPES.length?LICTYPES.map((t,i)=>`
-    <div class="sitem"><div class="sname">${htmlText(t)}</div>
-    <div class="sacts"><button class="btn sm danger" onclick="delLicType(${i})">🗑️</button></div></div>`).join('')
-  :'<div class="empty">لا توجد أنواع</div>';
+async function saveCenter(){
+  const name=settingsText('cf-name'),region=settingsText('cf-region'),loc=settingsText('cf-loc');
+  if(!name||!region||loc===null||/[.#$\[\]/]/.test(name)){toast('تحقّق من اسم المركز والمنطقة والموقع','error');return;}
+  const prior=centerDraft;
+  const v=prior?{loc}:{name,region,loc};
+  if(await writeSetting('alj_centers',v,prior?{previous:prior}:{add:true})){centerDraft=null;cm('mo-center');toast('تم حفظ المركز','success');}
 }
-
+function openAddCompany(){if(!settingsAdmin())return;document.getElementById('cpf-name').value='';om('mo-company');}
+function openAddProfession(){if(!settingsAdmin())return;document.getElementById('pf-name').value='';om('mo-profession');}
+function openAddLicType(){if(!settingsAdmin())return;document.getElementById('ltf-name').value='';om('mo-lictype');}
+function saveCompany(){return addCatalog('alj_companies','cpf-name','mo-company',true);}
+function saveProfession(){return addCatalog('alj_professions','pf-name','mo-profession');}
+function saveLicType(){return addCatalog('alj_lictypes','ltf-name','mo-lictype');}
 function renderSettings(){
-  renderCentersList();renderCompaniesList();renderProfessionsList();renderLicTypesList();
-  // إخفاء أزرار التعديل في الإعدادات للمستخدمين غير الأدمن
-  const isAdmin = currentProfile?.role==='admin';
-  document.querySelectorAll('#page-settings .btn:not(.ghost)').forEach(btn=>{
-    if(!isAdmin && (btn.textContent.includes('+') || btn.onclick?.toString().includes('open')))
-      btn.style.display='none';
-  });
+  if(!settingsAdmin())return;
+  const fill=(id,rows)=>{const list=document.getElementById(id);list.replaceChildren();
+    if(!rows.length){const p=document.createElement('div');p.className='empty';p.textContent='لا توجد خيارات';list.append(p);return;}
+    rows.forEach((value,i)=>{const row=document.createElement('div');row.className='sitem';const text=document.createElement('span');text.className='sname';
+      const name=settingsName(value);text.textContent=id==='centers-list'?name+' — '+(value.region||'')+(value.loc?' · '+value.loc:''):name;row.append(text);
+      if(id==='centers-list'){const btn=document.createElement('button');btn.type='button';btn.className='btn sm ghost';btn.textContent='تعديل الموقع';btn.addEventListener('click',()=>openEditCenter(i));row.append(btn);}
+      list.append(row);});
+  };
+  fill('centers-list',CENTERS);fill('companies-list',COMPANIES);fill('professions-list',PROFESSIONS);fill('lictypes-list',LICTYPES);
 }
-
-// ════════ WARN DAYS ════════
-function saveWarnDays(){document.getElementById('warn-inp').value=WARN;catalogChangesPaused();}
-function saveAjerWarnDays(){document.getElementById('ajer-warn-inp').value=AJER_WARN;catalogChangesPaused();}
-
+async function changeWarn(key,id){const input=document.getElementById(id),n=Number(input.value),prev=key==='alj_warn'?WARN:AJER_WARN;
+  if(!Number.isInteger(n)||n<1||n>365){input.value=prev;toast('حد التحذير من يوم إلى 365 يومًا','error');return;}
+  if(await writeSetting(key,n)){toast('تم حفظ حد التحذير','success');}else input.value=key==='alj_warn'?WARN:AJER_WARN;
+}
+function saveWarnDays(){return changeWarn('alj_warn','warn-inp');}
+function saveAjerWarnDays(){return changeWarn('alj_ajer_warn','ajer-warn-inp');}
 // ════════ CLEAR ALL ════════
 function confirmClearAll(){toast('إعادة التهيئة الجماعية موقوفة','error');}
 
@@ -3525,7 +3549,7 @@ function filterByPermission(records){
 let authEpoch=0;
 function clearSessionView(){
   activeListeners.splice(0).forEach(([ref,callback])=>ref.off('value',callback));
-  snapshots.clear();cloudListenersStarted=false;cloudInitialLoadDone=false;
+  snapshots.clear();settingsSnapshots.clear();centerDraft=null;cloudListenersStarted=false;cloudInitialLoadDone=false;
   currentUser=null;currentProfile=null;licEdit=null;workerEdit=null;
   _dashboardLoaded=false;
   ROLES=Object.assign(Object.create(null),{admin:{label:'أدمن',canEdit:true,scopeType:'all'}});
@@ -3600,7 +3624,7 @@ function onUserReady(){
   if(nb) nb.style.display = 'none'; // account administration is not part of this isolated candidate
   // زر الإعدادات — أدمن فقط
   const ns = document.getElementById('nav-settings');
-  if(ns) ns.style.display = 'none'; // preserve read/write only for approved records
+  if(ns) ns.style.display = isAdmin ? '' : 'none';
 }
 
 // ── Login / Logout
