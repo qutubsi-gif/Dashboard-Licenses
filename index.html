@@ -1065,12 +1065,19 @@ window.addEventListener('unhandledrejection', function(e){
     
     <button class="navbtn" onclick="showPage('alerts-lic',this)">🚨 تنبيهات الرخص</button>
     <button class="navbtn" onclick="showPage('alerts-ajer',this)">👷 تنبيهات الإقامات وأجير</button>
+    <button class="navbtn" id="nav-archive" type="button" onclick="showPage('archive',this);renderArchive()" style="display:none">المحذوفات</button>
     <button class="navbtn" id="nav-settings" onclick="goSettings(this)" style="display:none">⚙️ الإعدادات</button>
     <button class="navbtn" id="nav-users" onclick="go('users')" style="display:none">الحسابات والصلاحيات</button>
   </div>
 </div>
 
 <!-- ══ DASHBOARD ══ -->
+<div class="container page" id="page-archive">
+  <div class="sec-hd"><div class="sec-title"><span class="dot"></span> المحذوفات</div></div>
+  <p>السجلات المحذوفة من القوائم والتقارير. يمكنك استرجاع سجل واحد إلى مركزه الأصلي.</p>
+  <p id="archive-message" role="status"></p>
+  <div id="archive-items" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:10px"></div>
+</div>
 <div class="container page active" id="page-dashboard">
   <div class="kpi-grid" id="kpi-grid"></div>
   <div class="action-strip">
@@ -1394,7 +1401,7 @@ window.addEventListener('unhandledrejection', function(e){
       </div>
       <div class="frow full"><div class="fg"><label class="flbl">ملاحظات</label><input class="finp" id="lf-notes" placeholder="أي ملاحظات..."></div></div>
     </div>
-    <div class="mfoot"><button class="btn ghost" onclick="cm('mo-lic')">إلغاء</button><button class="btn" onclick="saveLic()">💾 حفظ</button></div>
+    <div class="mfoot"><button id="archive-license" class="btn danger" type="button" onclick="requestArchive('alj_lics',licEdit)">حذف السجل</button><button class="btn ghost" onclick="cm('mo-lic')">إلغاء</button><button class="btn" onclick="saveLic()">💾 حفظ</button></div>
   </div>
 </div>
 
@@ -1416,7 +1423,7 @@ window.addEventListener('unhandledrejection', function(e){
       </div>
       <div class="frow"><div class="fg"><label class="flbl">نهاية الإقامة</label><input class="finp" type="date" id="wf-expiry"></div><div class="fg"><label class="flbl">نهاية أجير</label><input class="finp" type="date" id="wf-ajer-expiry"></div></div>
     </div>
-    <div class="mfoot"><button class="btn ghost" onclick="cm('mo-worker')">إلغاء</button><button class="btn" onclick="saveWorker()">💾 حفظ</button></div>
+    <div class="mfoot"><button id="archive-worker" class="btn danger" type="button" onclick="requestArchive(document.getElementById('we-type').value==='cleaning'?'alj_cleaning':'alj_services',workerEdit)">حذف السجل</button><button class="btn ghost" onclick="cm('mo-worker')">إلغاء</button><button class="btn" onclick="saveWorker()">💾 حفظ</button></div>
   </div>
 </div>
 
@@ -1473,11 +1480,10 @@ window.addEventListener('unhandledrejection', function(e){
   <div class="modal" style="max-width:360px">
     <div class="mhd"><div class="mtitle" style="color:#f87171">⚠️ تأكيد</div><button class="mclose" onclick="cm('mo-confirm')">×</button></div>
     <div class="mbody">
-      <p style="font-size:13px;color:var(--muted);margin-bottom:5px">هل أنت متأكد من حذف:</p>
-      <p style="font-size:14px;font-weight:700" id="conf-name">—</p>
-      <p style="font-size:11px;color:var(--muted);margin-top:7px">لا يمكن التراجع عن هذا الإجراء.</p>
+      <p style="font-size:13px;color:var(--muted);margin-bottom:5px">السجل المحدد:</p>
+      <p style="font-size:14px;font-weight:700" id="conf-name">—</p><p id="archive-confirm-hint">سيختفي من القوائم والتقارير ويمكن استرجاعه من المحذوفات.</p>
     </div>
-    <div class="mfoot"><button class="btn ghost" onclick="cm('mo-confirm')">إلغاء</button><button class="btn danger" id="conf-ok">🗑️ حذف</button></div>
+    <div class="mfoot"><button class="btn ghost" onclick="cm('mo-confirm')">إلغاء</button><button class="btn danger" id="conf-ok" type="button">حذف السجل</button></div>
   </div>
 </div>
 
@@ -1570,9 +1576,12 @@ function entriesForRecords(raw){
     return Number.isNaN(na)||Number.isNaN(nb) ? a.localeCompare(b) : na-nb;
   });
 }
+function activeRecordEntries(key,raw){
+  return entriesForRecords(raw).filter(([,v])=>v&&typeof v==='object'&&v._archived!==true&&(key!=='alj_lics'||(v.center&&!String(v.center).includes('@'))));
+}
 function captureRecord(key, index){
   if(!snapshots.has(key)) return null;
-  const data=entriesForRecords(snapshots.get(key)).filter(([,v])=>key!=='alj_lics' || (v.center&&!String(v.center).includes('@')));
+  const data=activeRecordEntries(key,snapshots.get(key));
   const row=data[index];
   return row ? {key:row[0],record:cloneJSON(row[1])} : null;
 }
@@ -1637,12 +1646,9 @@ function applyCloudValue(localKey,value){
       if(typeof applyVars==="function") applyVars(value);
     }else{
       const arr=fbToArray(value);
-      if(localKey==="alj_lics"){
-        // تصفية أي سجل center قيمته إيميل أو غير موجود في المراكز
-        LICS=arr.filter(r=>r.center && !String(r.center).includes('@'));
-      }
-      if(localKey==="alj_cleaning") CLEANING=arr;
-      if(localKey==="alj_services") SERVICES=arr;
+      if(localKey==="alj_lics") LICS=activeRecordEntries(localKey,value).map(([,row])=>row);
+      if(localKey==="alj_cleaning") CLEANING=activeRecordEntries(localKey,value).map(([,row])=>row);
+      if(localKey==="alj_services") SERVICES=activeRecordEntries(localKey,value).map(([,row])=>row);
       if(localKey==="alj_centers"){CENTERS=arr.filter(c=>typeof c==='string'||(c&&typeof c.name==='string'));normalizeCentersRegion();}
       if(localKey==="alj_companies") COMPANIES=arr.map(c=>typeof c==='string'?{name:c}:c).filter(c=>c && typeof c.name==='string');
       if(localKey==="alj_lictypes") LICTYPES=arr.filter(v=>typeof v==='string');
@@ -1652,6 +1658,7 @@ function applyCloudValue(localKey,value){
 }
 
 function refreshAfterCloud(){
+  if(document.getElementById('page-archive')?.classList.contains('active'))renderArchive();
   if(typeof normalizeWorkerRecords==="function") normalizeWorkerRecords();
   if(typeof refreshAll==="function") refreshAll();
   if(document.getElementById("page-settings")?.classList.contains("active") && typeof renderSettings==="function") renderSettings();
@@ -2416,22 +2423,56 @@ async function saveWorker(){
 }
 
 // ════════ DELETE ════════
-function confDel(type,idx,name){
-  {toast('حذف السجلات موقوف حفاظًا على البيانات','info');return;}
-  const localKey=({lic:'alj_lics',cleaning:'alj_cleaning',services:'alj_services'})[type];
-  const prior=localKey?captureRecord(localKey,idx):null;
-  if(!prior||!canUserEdit()||!canUseCenter(prior.record.center))return;
-  document.getElementById('conf-name').textContent=name;
-  document.getElementById('conf-ok').onclick=async()=>{
-    if(!await commitRecordChange(localKey,prior,null))return;
-    addAudit('حذف سجل',name);
-    cm('mo-confirm');toast('أكد الخادم حذف السجل المحدد','success');
+let archiveDraft=null;
+const archiveLabels={alj_lics:'رخصة',alj_cleaning:'عامل نظافة',alj_services:'عامل خدمات'};
+function renderArchive(){
+  const list=document.getElementById('archive-items'),msg=document.getElementById('archive-message');
+  list.replaceChildren();
+  if(!canUserEdit()){msg.textContent='المحذوفات متاحة للحسابات التي لديها صلاحية تعديل';return;}
+  if(!cloudInitialLoadDone){msg.textContent='انتظر تحميل السجلات المصرح بها';return;}
+  let count=0;
+  for(const k of recordKeys)for(const [key,row] of entriesForRecords(snapshots.get(k))){
+    if(!row||row._archived!==true||!canUseCenter(row.center))continue;
+    count++;
+    const item=document.createElement('article'),title=document.createElement('strong'),details=document.createElement('div'),button=document.createElement('button');
+    item.style.cssText='border:1px solid var(--border);padding:12px;border-radius:8px';
+    title.textContent=String(row.name||'سجل بدون اسم');
+    details.textContent=archiveLabels[k]+' · '+row.center;
+    button.type='button';button.className='btn sm ghost';button.textContent='استرجاع السجل';
+    const previous={key,record:cloneJSON(row)};
+    button.addEventListener('click',()=>requestArchive(k,previous,true));
+    item.append(title,details,button);list.append(item);
+  }
+  msg.textContent=count?count+' سجل في المحذوفات':'لا توجد سجلات محذوفة ضمن مراكزك';
+}
+function confDel(type,idx){const key=({lic:'alj_lics',cleaning:'alj_cleaning',services:'alj_services'})[type];if(key)requestArchive(key,captureRecord(key,idx));}
+function requestArchive(localKey,prior,restore=false){
+  if(!recordKeys.has(localKey)||!prior||!canUserEdit()||!canUseCenter(prior.record.center)||restore!==(prior.record._archived===true))return;
+  const label=String(prior.record.name||'سجل بدون اسم');
+  const draft=archiveDraft={uid:auth.currentUser.uid,epoch:authEpoch};
+  document.getElementById('conf-name').textContent=label+' — '+prior.record.center;
+  document.getElementById('archive-confirm-hint').textContent=restore?
+    'سيعود السجل إلى القوائم والتقارير في مركزه الأصلي.':'سيختفي السجل المحدد من القوائم والتقارير ويمكن استرجاعه من المحذوفات.';
+  const button=document.getElementById('conf-ok');button.textContent=restore?'تأكيد الاسترجاع':'تأكيد الحذف';button.disabled=false;
+  button.onclick=async()=>{
+    const valid=()=>draft===archiveDraft&&draft.epoch===authEpoch&&auth?.currentUser?.uid===draft.uid&&canUserEdit()&&canUseCenter(prior.record.center);
+    if(!valid()||pendingRecordWrite)return;
+    button.disabled=true;pendingRecordWrite=true;
+    const ref=db.ref(CLOUD_PATHS[localKey]).child(prior.key),keep=()=>{};
+    try{
+      ref.on('value',keep,keep);await ref.once('value');
+      if(!valid())return;
+      const res=await ref.transaction(raw=>valid()&&raw&&canonical(raw)===canonical(prior.record)?{...raw,_archived:!restore}:undefined,undefined,false);
+      if(!valid())return;
+      if(!res.committed){toast('لم يتم الإجراء: السجل تغيّر. افتحه من جديد','error');return;}
+      cm('mo-confirm');
+      if(!restore){cm(localKey==='alj_lics'?'mo-lic':'mo-worker');if(localKey==='alj_lics')licEdit=null;else workerEdit=null;}
+      toast(restore?'تم استرجاع السجل':'تم نقل السجل إلى المحذوفات','success');
+    }catch(_){if(valid())toast('لم يؤكد الخادم الإجراء. تحقق من الاتصال والصلاحية','error');}
+    finally{ref.off('value',keep);pendingRecordWrite=false;if(valid())button.disabled=false;}
   };
   om('mo-confirm');
 }
-
-
-
 function copyText(txt){
   try{
     navigator.clipboard.writeText(txt);
@@ -2685,7 +2726,11 @@ function saveAjerWarnDays(){return changeWarn('alj_ajer_warn','ajer-warn-inp');}
 function confirmClearAll(){toast('إعادة التهيئة الجماعية موقوفة','error');}
 
 // ════════ MODAL HELPERS ════════
-function om(id){document.getElementById(id).classList.add('open');}
+function om(id){
+  if(id==='mo-lic')document.getElementById('archive-license').style.display=licEdit&&canUserEdit()?'':'none';
+  if(id==='mo-worker')document.getElementById('archive-worker').style.display=workerEdit&&canUserEdit()?'':'none';
+  document.getElementById(id).classList.add('open');
+}
 function cm(id){document.getElementById(id).classList.remove('open');}
 document.querySelectorAll('.overlay').forEach(o=>o.addEventListener('click',e=>{if(e.target===o)o.classList.remove('open');}));
 
@@ -3543,7 +3588,10 @@ function clearSessionView(){
   activeListeners.splice(0).forEach(([ref,callback])=>ref.off('value',callback));
   snapshots.clear();settingsSnapshots.clear();centerDraft=null;
   usersViewRequest++;
-  staffDraft=null;
+  staffDraft=null;archiveDraft=null;
+  document.getElementById('archive-items')?.replaceChildren();
+  document.getElementById('archive-message').textContent='';
+  document.getElementById('conf-name').textContent='—';
   document.getElementById('staff-editor')?.replaceChildren();
   document.querySelectorAll('.overlay.open').forEach(el=>el.classList.remove('open'));
   document.getElementById('users-list')?.replaceChildren();
@@ -3715,7 +3763,7 @@ function applyPermissions(){
   const scope   = ROLES[role]?.scopeType || 'all';
 
   // إخفاء/إظهار أزرار الإضافة حسب الصلاحية
-  const addBtns = ['btn-add-lic','btn-add-clean','btn-add-serv'];
+  const addBtns = ['btn-add-lic','btn-add-clean','btn-add-serv','nav-archive'];
   addBtns.forEach(id=>{
     const el = document.getElementById(id);
     if(el) el.style.display = canEdit ? '' : 'none';
