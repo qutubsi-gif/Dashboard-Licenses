@@ -1752,7 +1752,7 @@ function normalizeCentersRegion(){
   if(!Array.isArray(CENTERS)) return;
   CENTERS = CENTERS.map(c=>{
     if(typeof c === 'string') return {name:c, loc:'', region:'المدينة المنورة'};
-    return {...c, region: c.region || c.loc || 'المدينة المنورة'};
+    return {...c, region: c.region || c.loc || ''};
   });
 }
 
@@ -3449,8 +3449,8 @@ const APP_VERSION = '1.1.0-test';
     <div class="sec-title"><span class="dot"></span> الحسابات والصلاحيات</div>
     <button class="btn sm ghost" type="button" onclick="renderUsersList()">تحديث القائمة</button>
   </div>
-  <p style="margin:12px 0;color:#475569">عرض الصلاحيات المطبقة حاليًا. الصفحة للعرض فقط.</p>
-  <div id="users-status" role="status"></div>
+  <p style="margin:12px 0;color:#475569">تعديل صلاحيات الحسابات الموجودة: المراكز، القراءة والتعديل، وإيقاف الوصول. حساب الأدمن محمي.</p>
+  <div id="users-status" role="status"></div><div id="staff-editor"></div>
   <div id="users-list" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px;margin-top:12px"></div>
 </div>
 <!-- ══ USER MODAL ══ -->
@@ -3533,11 +3533,19 @@ function filterByPermission(records){
 }
 
 // ── تهيئة Auth بعد Firebase
-let authEpoch=0;
+let authEpoch=0, scopeRef=null, scopeCallback=null, authBinding=null;
+function clearScopeWatch(){if(scopeRef && scopeCallback)scopeRef.off('value',scopeCallback);scopeRef=null;scopeCallback=null;}
+function effectiveStaff(raw,override){
+  if(!raw||raw.global===true||raw.admin===true||!override)return raw;
+  return {...raw,active:override.active===true,canEdit:override.canEdit===true,centers:override.centers||{}};
+}
 function clearSessionView(){
   activeListeners.splice(0).forEach(([ref,callback])=>ref.off('value',callback));
   snapshots.clear();settingsSnapshots.clear();centerDraft=null;
   usersViewRequest++;
+  staffDraft=null;
+  document.getElementById('staff-editor')?.replaceChildren();
+  document.querySelectorAll('.overlay.open').forEach(el=>el.classList.remove('open'));
   document.getElementById('users-list')?.replaceChildren();
   if(document.getElementById('users-status'))document.getElementById('users-status').textContent='';cloudListenersStarted=false;cloudInitialLoadDone=false;
   currentUser=null;currentProfile=null;licEdit=null;workerEdit=null;
@@ -3586,20 +3594,33 @@ function initAuth(){
   if(licensesLocal) auth.useEmulator('http://127.0.0.1:9094',{disableWarnings:true});
   auth.languageCode='ar';
   auth.setPersistence(firebase.auth.Auth.Persistence.NONE).then(()=>auth.onAuthStateChanged(async user=>{
-    const epoch=++authEpoch;
+    const binding=Symbol();
+    authBinding=binding;
+    clearScopeWatch();++authEpoch;
     clearSessionView();
     if(!user)return;
+    const valid=()=>authBinding===binding&&auth.currentUser?.uid===user.uid;
     try{
-      const snap=await db.ref('verifiedAccess/'+user.uid).once('value');
-      if(epoch!==authEpoch||auth.currentUser?.uid!==user.uid)return;
-      const raw=snap.val();
-      const profile=verifiedProfile(raw,user);
-      if(!profile){showLoginError('لا توجد صلاحية معتمدة لهذا الحساب');return;}
-      currentUser=user;currentProfile=profile;
-      applyVerifiedCatalog(raw,profile);
-      onUserReady();
+      const raw=(await db.ref('verifiedAccess/'+user.uid).once('value')).val();
+      if(!valid())return;
+      if(!raw){showLoginError('لا توجد صلاحية معتمدة لهذا الحساب');return;}
+      let previous;
+      const receive=snap=>{
+        if(!valid())return;
+        const data=effectiveStaff(raw,snap.val());
+        const sig=canonical({active:data.active,canEdit:data.canEdit,centers:data.centers});
+        if(sig===previous)return;previous=sig;
+        ++authEpoch;clearSessionView();
+        const profile=verifiedProfile(data,user);
+        if(!profile){showLoginError('الحساب موقوف أو لا توجد له مراكز معتمدة');return;}
+        currentUser=user;currentProfile=profile;
+        applyVerifiedCatalog(data,profile);
+        onUserReady();
+      };
+      scopeRef=db.ref('staffPermissionOverrides/'+user.uid);scopeCallback=receive;
+      scopeRef.on('value',receive,()=>{if(valid()){previous=undefined;++authEpoch;clearSessionView();showLoginError('تعذر التحقق من الصلاحية');}});
     }catch(e){
-      if(epoch===authEpoch)showLoginError('تعذر التحقق من الحساب أو الصلاحية');
+      if(valid())showLoginError('تعذر التحقق من الحساب أو الصلاحية');
     }
   })).catch(()=>showLoginError('تعذر تهيئة تسجيل الدخول'));
 }
@@ -3630,7 +3651,7 @@ async function doLogin(){
 }
 
 async function doLogout(){
-  ++authEpoch;
+  authBinding=null;clearScopeWatch();++authEpoch;
   clearSessionView();
   document.getElementById('li-pass').value='';
   if(auth)try{await auth.signOut();}catch(e){showLoginError('تعذّر تأكيد تسجيل الخروج. حاول مرة أخرى.');}
@@ -3748,7 +3769,7 @@ function lockRegionFilter(region){
 // ════════════════════════════════════════════════════
 //  USERS MANAGEMENT (Admin only)
 // ════════════════════════════════════════════════════
-let usersCache = {}, usersViewRequest=0;
+let usersCache = {}, usersViewRequest=0, staffDraft=null;
 
 function goSettings(btn){
   if(currentProfile?.role !== 'admin'){
@@ -3781,9 +3802,11 @@ async function renderUsersList(){
   const list=document.getElementById('users-list'),status=document.getElementById('users-status');
   list.replaceChildren();status.textContent='جاري تحميل الحسابات…';
   try{
-    const snap=await db.ref('verifiedAccess').once('value');
+    const [snap,changes]=await Promise.all([db.ref('verifiedAccess').once('value'),db.ref('staffPermissionOverrides').once('value')]);
     if(!valid())return;
-    const rows=Object.entries(snap.val()||{}).filter(([,p])=>p&&typeof p==='object');
+    const overrides=changes.val()||{}, data=snap.val()||{};
+    const choices=Object.keys(data[uid]?.centers||{}).filter(c=>data[uid].centers[c]===true);
+    const rows=Object.entries(data).filter(([,p])=>p&&typeof p==='object').map(([id,p])=>[id,effectiveStaff(p,overrides[id])]);
     const isAdmin=p=>p.active===true&&p.global===true&&p.admin===true&&p.canEdit===true;
     const name=p=>typeof p.name==='string'&&p.name.trim()?p.name.trim():'حساب بدون اسم';
     rows.sort(([,a],[,b])=>Number(isAdmin(b))-Number(isAdmin(a))||name(a).localeCompare(name(b),'ar'));
@@ -3803,9 +3826,52 @@ async function renderUsersList(){
       field('الصلاحية',!active?'لا وصول':isAdmin(p)?'أدمن':p.canEdit===true?'قراءة وتعديل':'قراءة فقط');
       field('المناطق',!active?'—':p.global===true?'جميع المناطق':regions.join('، ')||'—');
       field('المراكز المسموح بها',!active?'—':p.global===true?'جميع المراكز':names.join('، ')||'—');
-      card.append(fields);list.append(card);
+      card.append(fields);
+      if(id!==uid && p.admin!==true && p.global!==true){
+        const edit=document.createElement('button');edit.type='button';edit.className='btn sm ghost';edit.style.marginTop='10px';edit.textContent='تعديل الصلاحيات';
+        edit.addEventListener('click',()=>openStaffPermissions(id,p,choices,overrides[id]?.revision||0));card.append(edit);
+      }
+      list.append(card);
     }
   }catch(_){if(valid())status.textContent='تعذر تحميل الحسابات. اضغط تحديث القائمة للمحاولة مرة أخرى.';}
+}
+function openStaffPermissions(id,p,choices,revision){
+  if(!settingsAdmin()||id===currentProfile.uid||p.global===true||p.admin===true)return;
+  const draft=staffDraft={id,epoch:authEpoch,choices,revision,busy:false};
+  const box=document.getElementById('staff-editor');box.replaceChildren();
+  const f=document.createElement('form');f.style.cssText='padding:16px;border:1px solid #dce3eb;border-radius:10px;margin:12px 0';
+  const h=document.createElement('h3');h.textContent='صلاحيات '+(p.name||'الحساب');f.append(h);
+  function checkbox(label,checked,id,cls){
+    const l=document.createElement('label'),i=document.createElement('input');i.type='checkbox';i.checked=checked;i.id=id;if(cls)i.className=cls;
+    l.style.cssText='display:flex;gap:8px;align-items:center;margin:8px 0';l.append(i,document.createTextNode(label));return {l,i};
+  }
+  const active=checkbox('وصول نشط',p.active===true,'staff-active'),edit=checkbox('السماح بالتعديل (بدون التحديد: قراءة فقط)',p.canEdit===true,'staff-can-edit');
+  f.append(active.l,edit.l);
+  const legend=document.createElement('p');legend.textContent='المراكز المسموح بها';f.append(legend);
+  const selectors=choices.map((c,i)=>{const a=checkbox(c,p.centers?.[c]===true,'staff-center-'+i,'staff-center');f.append(a.l);return [c,a.i];});
+  const save=document.createElement('button'),cancel=document.createElement('button'),status=document.createElement('p');
+  save.className='btn sm';save.type='submit';save.textContent='حفظ الصلاحيات';
+  cancel.className='btn sm ghost';cancel.type='button';cancel.textContent='إلغاء';
+  cancel.addEventListener('click',()=>{staffDraft=null;box.replaceChildren()});
+  status.id='staff-editor-status';status.setAttribute('role','status');f.append(save,cancel,status);box.append(f);
+  f.addEventListener('submit',async e=>{
+    e.preventDefault();if(!settingsAdmin()||draft!==staffDraft||draft.epoch!==authEpoch||draft.busy)return;
+    const centers=Object.fromEntries(selectors.filter(([,i])=>i.checked).map(([name])=>[name,true]));
+    if(!Object.keys(centers).length){status.textContent='اختر مركزًا واحدًا على الأقل';return;}
+    const next={active:active.i.checked,canEdit:edit.i.checked,centers,revision:revision+1};
+    const ref=db.ref('staffPermissionOverrides/'+id),valid=()=>draft===staffDraft&&draft.epoch===authEpoch&&settingsAdmin();
+    const keep=()=>{};save.disabled=true;draft.busy=true;status.textContent='جاري الحفظ…';
+    try{
+      ref.on('value',keep,keep);await ref.once('value');
+      if(!valid())return;
+      const result=await ref.transaction(raw=>valid()&&(raw?.revision||0)===revision?next:undefined,undefined,false);
+      if(!valid())return;
+      if(!result.committed){status.textContent='لم يُحفظ: الصلاحية تغيّرت. حدّث القائمة وأعد فتح الحساب.';return;}
+      staffDraft=null;box.replaceChildren();toast('تم حفظ الصلاحيات','success');await renderUsersList();
+    }catch(_){if(valid())status.textContent='لم يؤكد الخادم حفظ الصلاحيات';}
+    finally{ref.off('value',keep);save.disabled=false;draft.busy=false;}
+  });
+  box.scrollIntoView?.({block:'nearest'});
 }
 function openAddUser(){
   document.getElementById('um-title').textContent = 'إضافة مستخدم';
